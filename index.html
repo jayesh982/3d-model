@@ -1,0 +1,1991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Heart Anatomy Explorer</title>
+  <meta name="description"
+    content="Interactive 3D Heart Anatomy Explorer with beating heart animation, blood flow simulation, and AR/VR support for biology education.">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/c-frame/aframe-extras@7.2.0/dist/aframe-extras.min.js"></script>
+  <script>
+    // ── A-FRAME COMPONENTS ────────────────────────────────────────────────────
+
+    // ── Ultra-Immersive "Red Blood Cell Journey" ──
+    AFRAME.registerComponent('blood-journey', {
+      schema: { active: { default: false } },
+      init: function () {
+        this.rig = document.getElementById('rig');
+
+        // Milestones of the educational journey
+        this.milestones = [
+          { p: 0.00, txt: "Approaching Heart via Superior Vena Cava" },
+          { p: 0.06, txt: "Entering Right Atrium (Deoxygenated)" },
+          { p: 0.14, txt: "Passing Tricuspid Valve into Right Ventricle" },
+          { p: 0.22, txt: "Pumping up into Pulmonary Artery" },
+          { p: 0.32, txt: "Traveling to Lungs for Oxygenation..." },
+          { p: 0.45, txt: "Returning via Pulmonary Veins (Oxygenated)" }
+          { p: 0.55, txt: "Entering Left Atrium" },
+          { p: 0.65, txt: "Passing Mitral Valve into Left Ventricle" },
+          { p: 0.75, txt: "Ejected violently into the Aorta!" },
+          { p: 0.85, txt: "Starting Systemic Circulation to the Body" }
+        ];
+
+        // 3D Path through the chambers based on autoscale 1.5 units
+        this.pts = [
+          new THREE.Vector3(0, 0, 4.0),           // 0.00 Start outside
+          new THREE.Vector3(0.38, 1.2, 0.1),      // 0.06 Vena Cava
+          new THREE.Vector3(0.38, 0.45, 0.3),     // 0.14 Right Atrium
+          new THREE.Vector3(0.45, -0.35, 0.2),    // 0.22 Right Ventricle
+          new THREE.Vector3(0.2, 0.7, 0.4),       // 0.32 Pulm Artery
+          new THREE.Vector3(1.5, 1.5, 1.0),       // 0.45 out to lungs (right side)
+          new THREE.Vector3(-1.5, 1.5, 1.0),      // cross to left side
+          new THREE.Vector3(-0.4, 1.0, 0.1),      // Pulm Vein
+          new THREE.Vector3(-0.4, 0.45, 0.3),     // Left Atrium
+          new THREE.Vector3(-0.45, -0.35, 0.2),   // Left Ventricle
+          new THREE.Vector3(-0.15, 0.7, 0.4),     // Aorta
+          new THREE.Vector3(-0.5, 2.5, 2.0),      // Shoot out body
+          new THREE.Vector3(0, 0, 4.0)            // Back to start
+        ];
+
+        this.curve = new THREE.CatmullRomCurve3(this.pts, true);
+        this.progress = 0;
+      },
+      update: function (oldData) {
+        if (this.data.active && !oldData.active) {
+          this.progress = 0;
+          this.pts[0].z = window._camZ || 4.0;
+          this.pts[12].z = window._camZ || 4.0;
+          this.curve = new THREE.CatmullRomCurve3(this.pts, true);
+          document.getElementById('journeyOverlay').style.opacity = '1';
+          document.getElementById('journeyOverlay').style.pointerEvents = 'auto'; // allow clicking exit
+
+          // 1. Widen FOV so it feels less constrained (like a wide-angle GoPro)
+          document.getElementById('mainCamera').setAttribute('camera', 'fov', 90);
+
+          // 2. Add an Explorer Headlamp to light up the dark interior chambers
+          if (!this.headlamp) {
+            this.headlamp = document.createElement('a-entity');
+            // A warm, bright light that reaches just far enough to light the walls
+            this.headlamp.setAttribute('light', 'type: point; color: #ffebf0; intensity: 12; distance: 2.5; decay: 2');
+            document.getElementById('mainCamera').appendChild(this.headlamp);
+          }
+          this.headlamp.setAttribute('visible', true);
+
+          // 3. X-Ray Ghost Mode: Make the heart walls 50% transparent glass
+          const mesh = document.getElementById('heartMesh').getObject3D('mesh');
+          this.origMats = [];
+          if (mesh) {
+            mesh.traverse(n => {
+              if (n.isMesh && n.material) {
+                this.origMats.push({ node: n, mat: n.material });
+                const ghostMat = n.material.clone();
+                ghostMat.transparent = true;
+                ghostMat.opacity = 0.45;      // See through the exterior walls!
+                ghostMat.side = THREE.DoubleSide; // Ensure interiors compile visually
+                n.material = ghostMat;
+                n.ghostMat = ghostMat;
+              }
+            });
+          }
+
+        } else if (!this.data.active && oldData.active) {
+          document.getElementById('journeyOverlay').style.opacity = '0';
+          document.getElementById('journeyOverlay').style.pointerEvents = 'none';
+          this.rig.object3D.position.set(0, 0, window._camZ || 4.0);
+
+          // Restore original visual settings
+          document.getElementById('mainCamera').setAttribute('camera', 'fov', 65);
+          if (this.headlamp) this.headlamp.setAttribute('visible', false);
+
+          if (this.origMats) {
+            this.origMats.forEach(item => {
+              if (item.node.ghostMat) item.node.ghostMat.dispose();
+              item.node.material = item.mat;
+            });
+          }
+        }
+      },
+      tick: function (time, delta) {
+        if (!this.data.active) return;
+
+        // Speed of the ride
+        this.progress += (0.0007 * (delta / 16));
+        if (this.progress > 1) this.progress = 0;
+
+        // Read milestone text
+        let currentText = "Preparing Journey...";
+        for (let i = 0; i < this.milestones.length; i++) {
+          if (this.progress >= this.milestones[i].p) {
+            currentText = this.milestones[i].txt;
+          }
+        }
+        document.getElementById('journeyText').innerText = currentText;
+
+        // Move camera rig smoothly along the path
+        const pos = this.curve.getPoint(this.progress);
+        this.rig.object3D.position.copy(pos);
+      }
+    });
+
+    // Billboard component: Makes internal 3D labels always face the camera rig
+    AFRAME.registerComponent('billboard', {
+      tick: function () {
+        const cam = this.el.sceneEl.camera;
+        if (!cam) return;
+        this.el.object3D.lookAt(cam.getWorldPosition(new THREE.Vector3()));
+      }
+    });
+
+    // Restored 3D Particle Simulation with correctly aligned internal splines
+    AFRAME.registerComponent('blood-particles', {
+      schema: { active: { default: false } },
+      init: function () {
+        this.particles = [];
+        this.paths = {
+          blue: [ 
+            new THREE.Vector3(0.4, 0.8, -0.1), 
+            new THREE.Vector3(0.45, 0.2, 0.2), 
+            new THREE.Vector3(0.3, -0.4, 0.1), 
+            new THREE.Vector3(0.1, 0.5, 0.5) 
+          ],
+          red: [ 
+            new THREE.Vector3(-0.4, 0.8, -0.1), 
+            new THREE.Vector3(-0.45, 0.2, 0.2), 
+            new THREE.Vector3(-0.3, -0.4, 0.1), 
+            new THREE.Vector3(-0.1, 0.9, 0.5) 
+          <!-- -->
+        };
+        this.curveBlue = new THREE.CatmullRomCurve3(this.paths.blue);
+        this.curveRed = new THREE.CatmullRomCurve3(this.paths.red);
+        const geo = new THREE.SphereGeometry(0.02, 6, 6);
+        const matRed = new THREE.MeshBasicMaterial({ color: 0xff3344, transparent: true, opacity: 0.8, depthWrite: false });
+        const matBlue = new THREE.MeshBasicMaterial({ color: 0x3399ff, transparent: true, opacity: 0.8, depthWrite: false });
+        for (let i = 0; i < 200; i++) {
+          const isRed = i % 2 === 0;
+          const mesh = new THREE.Mesh(geo, isRed ? matRed.clone() : matBlue.clone());
+          mesh.visible = false;
+          this.el.object3D.add(mesh);
+          this.particles.push({
+            mesh: mesh,
+            isRed: isRed,
+            progress: Math.random(),
+            baseSpeed: 0.003 + (Math.random() * 0.005),
+            offset: new THREE.Vector3((Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2),
+            size: 0.5 + Math.random()
+          });
+        }
+      },
+      tick: function (time, delta) {
+        if (!this.data.active) {
+          if (this.particles[0] && this.particles[0].mesh.visible) {
+            this.particles.forEach(p => p.mesh.visible = false);
+          }
+          return;
+        }
+        const bpm = window.targetBPM || 72;
+        const pulseCycle = (time % (60000 / bpm)) / (60000 / bpm);
+        const surge = Math.pow(Math.sin(pulseCycle * Math.PI), 4) * 2.5 + 1.0;
+        this.particles.forEach(p => {
+          p.mesh.visible = true;
+          p.progress += p.baseSpeed * surge * (delta / 16);
+          if (p.progress > 1) {
+            p.progress = 0;
+            p.offset.set((Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2);
+          }
+          const curve = p.isRed ? this.curveRed : this.curveBlue;
+          const pos = curve.getPoint(p.progress);
+          const alpha = p.progress < 0.1 ? (p.progress / 0.1) : (p.progress > 0.9 ? (1 - p.progress) / 0.1 : 1);
+          p.mesh.material.opacity = alpha * 0.8;
+          const jitter = Math.sin(time * 0.005 + p.progress * 20) * 0.02;
+          p.mesh.position.copy(pos).add(p.offset).addScalar(jitter);
+          p.mesh.scale.setScalar(p.size * (0.8 + Math.sin(time * 0.01) * 0.2));
+        });
+      }
+    });
+
+
+    // Robust Auto-scale: Measures the model's actual size and shrinks/grows it to fit 1.5 units
+    AFRAME.registerComponent('autoscale', {
+      schema: { size: { type: 'number', default: 1.5 } },
+      init() {
+        this.el.addEventListener('model-loaded', () => {
+          const obj = this.el.object3D;
+          obj.updateMatrixWorld(true);
+
+          const box = new THREE.Box3().setFromObject(obj);
+          const size = box.getSize(new THREE.Vector3());
+          const maxDim = Math.max(size.x, size.y, size.z, 0.01);
+
+          const scaleFactor = this.data.size / maxDim;
+          obj.scale.set(scaleFactor, scaleFactor, scaleFactor);
+
+          // Store the computed base scale so heartPulseLoop can reference it
+          if (this.el.id === 'heartMesh') {
+            window._heartBaseScale = scaleFactor;
+          }
+
+          const center = box.getCenter(new THREE.Vector3());
+          obj.position.set(
+            -center.x * scaleFactor,
+            -center.y * scaleFactor,
+            -center.z * scaleFactor
+          );
+
+          // Start GLB animation at timeScale 1 by default
+          this.el.setAttribute('animation-mixer', 'clip: *; loop: repeat; timeScale: 1; crossFadeDuration: 0.2');
+          // Save reference to mixer for direct speed control
+          window._heartMixer = null; // will be set after component initializes
+          setTimeout(() => {
+            const comp = this.el.components['animation-mixer'];
+            if (comp && comp.mixer) window._heartMixer = comp.mixer;
+          }, 500);
+
+          const targetDist = this.data.size * 2.5;
+          const rigEl = document.getElementById('rig');
+          rigEl.setAttribute('position', `0 0 ${targetDist.toFixed(2)}`);
+          window._camZ = targetDist;
+
+          document.getElementById('loading').style.display = 'none';
+        });
+      }
+    });
+  </script>
+
+  <!-- ML Integration Script -->
+  <script src="./ml_integration.js"></script>
+
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      font-family: 'Inter', sans-serif;
+      background: #0e1117;
+      overflow: hidden !important;
+      width: 100% !important;
+      height: 100% !important;
+      position: fixed !important;
+      touch-action: none;
+    }
+
+    /* A-Frame canvas fills entire screen */
+    a-scene {
+      display: block !important;
+      position: absolute !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      z-index: 100;
+    }
+
+    /* ── TOP BAR ── */
+    #topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      background: rgba(10, 12, 18, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(255, 50, 80, 0.2);
+      z-index: 500;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 1.2rem;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #ff4466;
+    }
+
+    .logo-dot {
+      width: 26px;
+      height: 26px;
+      background: radial-gradient(circle, #ff5577, #bb1133);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      box-shadow: 0 0 12px rgba(255, 50, 80, 0.6);
+      animation: hb 0.9s ease-in-out infinite alternate;
+    }
+
+    @keyframes hb {
+      to {
+        transform: scale(1.08);
+        box-shadow: 0 0 20px rgba(255, 50, 80, 0.9);
+      }
+    }
+
+    .tbtn {
+      padding: 10px 18px;
+      background: rgba(255, 50, 80, 0.1);
+      border: 1px solid rgba(255, 50, 80, 0.3);
+      color: #ff8899;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.95rem;
+      font-family: 'Inter', sans-serif;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      transition: all 0.18s;
+      margin-left: 8px;
+    }
+
+    .tbtn:hover {
+      background: rgba(255, 50, 80, 0.25);
+      color: #fff;
+    }
+
+    .tbtn.active {
+      background: rgba(255, 50, 80, 0.38);
+      color: #fff;
+      border-color: #ff4466;
+    }
+
+    /* ── PART SELECTOR (left panel) ── */
+    #partSelector {
+      position: fixed;
+      top: 72px;
+      left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 500;
+    }
+
+    .part-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      background: rgba(8, 10, 18, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-left: 3px solid var(--clr);
+      border-radius: 8px;
+      cursor: pointer;
+      color: #aab;
+      font-size: 1rem;
+      font-family: 'Inter', sans-serif;
+      backdrop-filter: blur(10px);
+      transition: all 0.18s;
+      white-space: nowrap;
+    }
+
+    .part-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #dde;
+    }
+
+    .part-btn.active {
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      border-color: var(--clr);
+    }
+
+    .pdot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--clr);
+      box-shadow: 0 0 6px var(--clr);
+      flex-shrink: 0;
+    }
+
+    /* ── JOURNEY OVERLAY ── */
+    #journeyOverlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 550;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      padding-bottom: 80px;
+      opacity: 0;
+      transition: opacity 1.5s ease;
+      background: radial-gradient(circle, rgba(255, 0, 50, 0) 40%, rgba(255, 0, 50, 0.15) 100%);
+    }
+
+    #journeyText {
+      background: rgba(10, 0, 0, 0.85);
+      border: 1px solid rgba(255, 50, 80, 0.4);
+      color: #fff;
+      padding: 14px 28px;
+      border-radius: 30px;
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      backdrop-filter: blur(12px);
+      text-align: center;
+      box-shadow: 0 4px 25px rgba(255, 0, 50, 0.5);
+      max-width: 90%;
+    }
+
+    @media (max-width: 768px) {
+      #journeyText {
+        font-size: 0.9rem;
+        padding: 10px 20px;
+      }
+
+      #journeyOverlay {
+        padding-bottom: 100px;
+      }
+    }
+
+    #journeyExit {
+      margin-top: 20px;
+      padding: 6px 14px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      color: #fff;
+      border-radius: 20px;
+      cursor: pointer;
+      font-family: 'Inter', sans-serif;
+      font-size: 0.8rem;
+      transition: background 0.2s;
+    }
+
+    #journeyExit:hover {
+      background: rgba(255, 255, 255, 0.25);
+    }
+
+    /* ── INFO PANEL (right drawer) ── */
+    #infoPanel {
+      position: fixed;
+      top: 72px;
+      right: 16px;
+      width: 360px;
+      background: rgba(8, 10, 20, 0.93);
+      border: 1px solid rgba(255, 50, 80, 0.2);
+      border-radius: 12px;
+      padding: 18px;
+      backdrop-filter: blur(16px);
+      z-index: 500;
+      display: none;
+      animation: slideIn 0.22s ease;
+      overflow-y: auto;
+      max-height: calc(100vh - 80px);
+    }
+
+    #infoPanel.visible {
+      display: block;
+    }
+
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateX(16px);
+      }
+
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    .info-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .info-title-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .info-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--pc, #ff4466);
+      box-shadow: 0 0 8px var(--pc, #ff4466);
+    }
+
+    .info-name {
+      font-size: 1.4rem;
+      font-weight: 800;
+      color: #fff;
+    }
+
+    .close-x {
+      background: none;
+      border: none;
+      color: #445;
+      font-size: 1.1rem;
+      cursor: pointer;
+      line-height: 1;
+    }
+
+    .close-x:hover {
+      color: #eee;
+    }
+
+    .divider {
+      height: 1px;
+      background: linear-gradient(to right, var(--pc, #ff4466), transparent);
+      margin-bottom: 12px;
+    }
+
+    .info-desc {
+      font-size: 1.05rem;
+      line-height: 1.6;
+      color: #aabbcc;
+      margin-bottom: 16px;
+    }
+
+    .facts-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+
+    .fact-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 7px;
+      padding: 9px 11px;
+    }
+
+    .fact-val {
+      display: block;
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--pc, #ff4466);
+      margin-bottom: 2px;
+    }
+
+    .fact-lbl {
+      font-size: 0.8rem;
+      color: #8899aa;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .funcs-box {
+      background: rgba(255, 50, 80, 0.05);
+      border: 1px solid rgba(255, 50, 80, 0.12);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .funcs-box h4 {
+      font-size: 0.62rem;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: #445;
+      margin-bottom: 8px;
+    }
+
+    .funcs-box ul {
+      list-style: none;
+    }
+
+    .funcs-box li {
+      font-size: 0.95rem;
+      color: #ccddee;
+      padding: 6px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      display: flex;
+      gap: 7px;
+    }
+
+    .funcs-box li:last-child {
+      border-bottom: none;
+    }
+
+    .funcs-box li::before {
+      content: '▸';
+      color: #ff4466;
+      flex-shrink: 0;
+    }
+
+    /* ── LOADING OVERLAY ── */
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(14, 17, 23, 0.95);
+      z-index: 600;
+      gap: 14px;
+    }
+
+    .load-ring {
+      width: 52px;
+      height: 52px;
+      border: 3px solid rgba(255, 50, 80, 0.2);
+      border-top-color: #ff4466;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .load-text {
+      font-size: 0.78rem;
+      color: #889;
+      letter-spacing: 1px;
+    }
+
+    /* ── BOTTOM HINT ── */
+    #hint {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 20px;
+      padding: 6px 18px;
+      font-size: 0.72rem;
+      color: #445;
+      z-index: 400;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    /* ── VR HOW-TO BADGE ── */
+    #vrGuide {
+      position: fixed;
+      bottom: 48px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(80, 40, 120, 0.85);
+      border: 1px solid rgba(150, 100, 255, 0.3);
+      color: #ccbbff;
+      border-radius: 8px;
+      padding: 8px 20px;
+      font-size: 0.73rem;
+      z-index: 400;
+      display: none;
+      text-align: center;
+      line-height: 1.5;
+    }
+
+    /* ── CHAMBER BADGE (shown when labels are on) ── */
+    #chamberBadge {
+      position: fixed;
+      top: 62px;
+      right: 16px;
+      background: rgba(0, 200, 255, 0.1);
+      border: 1px solid rgba(0, 200, 255, 0.3);
+      color: #00eeff;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 0.68rem;
+      letter-spacing: 1px;
+      display: none;
+      z-index: 500;
+      pointer-events: none;
+    }
+
+    /* ── PATHOLOGY / ECG ── */
+    .styled-select {
+      background: rgba(10, 12, 18, 0.8);
+      color: #00ffcc;
+      border: 1px solid rgba(0, 255, 204, 0.4);
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-family: 'Inter', sans-serif;
+      font-size: 0.95rem;
+      outline: none;
+      cursor: pointer;
+      backdrop-filter: blur(5px);
+      margin-right: 5px;
+    }
+
+    .styled-select option {
+      background: #050a1a;
+      color: #fff;
+    }
+
+    #ecgContainer {
+      position: fixed;
+      bottom: 20px;
+      left: 20px;
+      width: 280px;
+      background: rgba(5, 12, 10, 0.85);
+      border: 1px solid rgba(0, 255, 170, 0.4);
+      border-radius: 10px;
+      z-index: 450;
+      box-shadow: 0 4px 20px rgba(0, 255, 170, 0.15);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      backdrop-filter: blur(10px);
+    }
+
+    #ecgContainer.hidden {
+      display: none;
+    }
+
+    .ecg-title {
+      font-size: 0.85rem;
+      font-weight: 800;
+      color: #00ffaa;
+      padding: 8px 12px;
+      letter-spacing: 1px;
+      border-bottom: 1px solid rgba(0, 255, 170, 0.2);
+    }
+
+    .ecg-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      font-size: 0.9rem;
+      color: #00ffaa;
+      background: rgba(0, 0, 0, 0.3);
+    }
+
+    .bpm-slider {
+      flex: 1;
+      margin: 0 10px;
+      accent-color: #00ffaa;
+    }
+
+    .fib-btn {
+      background: rgba(255, 50, 50, 0.2);
+      border: 1px solid rgba(255, 50, 50, 0.5);
+      color: #ff5555;
+      border-radius: 4px;
+      font-size: 0.6rem;
+      padding: 3px 6px;
+      cursor: pointer;
+    }
+
+    .fib-btn:hover {
+      background: rgba(255, 50, 50, 0.4);
+    }
+
+    #ecgCanvas {
+      width: 100%;
+      height: 48px;
+    }
+
+    /* Scrollbar */
+    #infoPanel::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    #infoPanel::-webkit-scrollbar-thumb {
+      background: rgba(255, 50, 80, 0.2);
+      border-radius: 2px;
+    }
+
+    /* ── RESPONSIVE / MOBILE ── */
+    @media (max-width: 768px) {
+      #topbar {
+        height: auto;
+        min-height: 54px;
+        flex-direction: column;
+        padding: 5px 10px;
+        gap: 5px;
+        background: rgba(10, 12, 18, 0.98);
+      }
+
+      .logo {
+        display: none;
+      }
+
+      #topbar>div {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 4px;
+        width: 100%;
+      }
+
+      .tbtn {
+        margin: 0 !important;
+        padding: 6px 2px !important;
+        font-size: 0.65rem !important;
+        width: 100%;
+        text-align: center;
+      }
+
+      #partSelector {
+        top: auto;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        flex-direction: row;
+        flex-wrap: wrap;
+        justify-content: center;
+        width: 100%;
+        gap: 4px;
+        padding: 0 10px;
+      }
+
+      .part-btn {
+        padding: 6px 10px;
+        font-size: 0.7rem;
+        border-left: 1px solid rgba(255, 255, 255, 0.08);
+        border-bottom: 2px solid var(--clr);
+        border-radius: 6px;
+      }
+
+      #infoPanel {
+        top: auto;
+        left: 0;
+        right: 0;
+        bottom: -100%;
+        width: 100%;
+        max-width: none;
+        height: 60%;
+        border-radius: 20px 20px 0 0;
+        border: none;
+        border-top: 2px solid rgba(255, 50, 80, 0.4);
+        transform: translate(0, 0);
+        margin: 0;
+        padding-bottom: 30px;
+        transition: bottom 0.4s cubic-bezier(0.1, 0.9, 0.2, 1);
+      }
+
+      #infoPanel.visible {
+        display: block;
+        bottom: 0;
+        right: 0;
+        transform: translate(0, 0);
+      }
+
+      #chamberBadge {
+        top: auto;
+        bottom: 170px;
+        right: auto;
+        left: 50%;
+        transform: translateX(-50%);
+      }
+
+      #ecgContainer {
+        bottom: 15px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 320px;
+      }
+
+      .ecg-title {
+        padding: 4px 10px;
+      }
+
+      #hint {
+        display: none;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- LOADING OVERLAY -->
+  <div id="loading">
+    <div class="load-ring"></div>
+    <div class="load-text">Loading Beating Heart…</div>
+  </div>
+
+  <!-- TOP BAR -->
+  <div id="topbar">
+    <div class="logo">
+      <div class="logo-dot">❤</div>
+      Heart Explorer
+    </div>
+    <div>
+      <select id="diseaseSelect" class="styled-select" onchange="applyDisease(this.value)"
+        style="border-color:#ff4466; color:#ffaaaa;">
+        <option value="none">♥ Healthy (No Disease)</option>
+        <option value="heart_attack">🛑 Myocardial Infarction</option>
+        <option value="cardiomyopathy">🎈 Cardiomyopathy</option>
+        <option value="vfib">⚡ Fibrillation</option>
+        <option value="heart_block">⏸️ AV Heart Block</option>
+      </select>
+      <button class="tbtn" id="btnMute" onclick="toggleMute()" title="Unmute/Mute Audio">🔇</button>
+      <button class="tbtn" id="btnView" onclick="toggleView()" style="border-color:#00ffcc; color:#00ffcc;">👁️ Switch
+        to Exterior View</button>
+      <button class="tbtn" id="btnJourney" onclick="toggleJourney()" style="border-color:#ffaa00; color:#ffaa00;">🎢 RBC
+        Journey</button>
+      <button class="tbtn" id="btnBeat" onclick="toggleBeat()">❤️ Beating</button>
+      <button class="tbtn" id="btnFlow" onclick="toggleFlow()">🩸 Blood Flow</button>
+      <button class="tbtn" id="btnLabels" onclick="toggleLabels()">🏷️ Labels</button>
+      <button class="tbtn" id="btnSpin" onclick="toggleSpin()">🔄 Rotate</button>
+      <button class="tbtn" onclick="showVRGuide()">🥽 VR</button>
+    </div>
+  </div>
+
+  <!-- PART SELECTOR — left panel -->
+  <div id="partSelector">
+    <button class="part-btn" style="--clr:#e74c3c" onclick="showPart('rightAtrium',    this)"><span class="pdot"
+        style="--clr:#e74c3c"></span>Right Atrium</button>
+    <button class="part-btn" style="--clr:#c0392b" onclick="showPart('rightVentricle', this)"><span class="pdot"
+        style="--clr:#c0392b"></span>Right Ventricle</button>
+    <button class="part-btn" style="--clr:#2980b9" onclick="showPart('leftAtrium',     this)"><span class="pdot"
+        style="--clr:#2980b9"></span>Left Atrium</button>
+    <button class="part-btn" style="--clr:#1a7fc1" onclick="showPart('leftVentricle',  this)"><span class="pdot"
+        style="--clr:#1a7fc1"></span>Left Ventricle</button>
+    <button class="part-btn" style="--clr:#e67e22" onclick="showPart('aorta',          this)"><span class="pdot"
+        style="--clr:#e67e22"></span>Aorta</button>
+    <button class="part-btn" style="--clr:#9b59b6" onclick="showPart('pulmonaryArtery',this)"><span class="pdot"
+        style="--clr:#9b59b6"></span>Pulmonary Artery</button>
+    <button class="part-btn" style="--clr:#27ae60" onclick="showPart('tricuspidValve', this)"><span class="pdot"
+        style="--clr:#27ae60"></span>Tricuspid Valve</button>
+    <button class="part-btn" style="--clr:#16a085" onclick="showPart('mitralValve',    this)"><span class="pdot"
+        style="--clr:#16a085"></span>Mitral Valve</button>
+  </div>
+
+  <!-- INFO PANEL — right drawer -->
+  <div id="infoPanel">
+    <div class="info-top">
+      <div class="info-title-row">
+        <div class="info-dot" id="infoDot"></div>
+        <div class="info-name" id="infoName"></div>
+      </div>
+      <button class="close-x" onclick="closePanel()">✕</button>
+    </div>
+    <div class="divider" id="infoDivider"></div>
+    <div class="info-desc" id="infoDesc"></div>
+    <div class="facts-grid" id="infoFacts"></div>
+    <div class="funcs-box">
+      <h4>Functions</h4>
+      <ul id="infoFuncs"></ul>
+    </div>
+  </div>
+
+  <!-- CHAMBER BADGE (shown when labels are on) -->
+  <div id="chamberBadge">⬡ CHAMBER LABELS ON</div>
+
+  <!-- VR GUIDE POPUP -->
+  <div id="vrGuide" onclick="this.style.display='none'">
+    <strong>🥽 How to test in VR on Laptop</strong><br>
+    <span style="color:#9988cc">
+      Option 1 — Install <u>WebXR API Emulator</u> extension in Chrome<br>
+      Option 2 — Connect Meta Quest via USB (Quest Link) &amp; open in Quest Browser<br>
+      Option 3 — Mobile: open on phone, enter VR with a Cardboard headset<br><br>
+      Click anywhere to close
+    </span>
+  </div>
+
+  <!-- BOTTOM HINT -->
+  <div id="hint">🖱 Drag to rotate · Scroll to zoom · Click a part for info</div>
+
+  <!-- JOURNEY OVERLAY -->
+  <div id="journeyOverlay">
+    <div id="journeyText">Preparing Journey...</div>
+    <button id="journeyExit" onclick="toggleJourney()">Stop Journey</button>
+  </div>
+
+  <!-- ECG MONITOR -->
+  <div id="ecgContainer">
+    <div class="ecg-title">LIVE ECG <span style="float:right; opacity:0.9" id="ecgStatusText">HEALTHY</span></div>
+    <canvas id="ecgCanvas" width="320" height="48"></canvas>
+    <div class="ecg-controls">
+      <span>BPM: <strong id="bpmReadout">72</strong></span>
+      <input type="range" class="bpm-slider" id="bpmSlider" min="0" max="220" value="72"
+        oninput="changeBPM(this.value)">
+      <button class="fib-btn" onclick="triggerFibrillation()">V-FIB</button>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════
+       A-FRAME SCENE
+  ═══════════════════════════════════════ -->
+  <a-scene blood-journey cursor="rayOrigin: mouse" raycaster="objects: .clickable, .label-entity; far: 30"
+    vr-mode-ui="enabled: true" loading-screen="enabled: false"
+    webxr="optionalFeatures: local-floor,bounded-floor,hand-tracking" embedded>
+
+    <a-assets timeout="90000">
+      <!-- Beating heart model (Interior) -->
+      <a-asset-item id="heartModel" src="./assets/beating-heart-mr.glb"></a-asset-item>
+      <!-- Static anatomical model (Exterior) -->
+      <a-asset-item id="exteriorModel" src="./assets/human_heart_3d_model__anatomy__medical_project.glb"></a-asset-item>
+    </a-assets>
+
+    <!-- Sky background -->
+    <a-sky color="#0e1117"></a-sky>
+
+    <!-- ── LIGHTING STUDIO RIG ── -->
+    <a-entity light="type:hemisphere; color:#c8c0b8; groundColor:#3a0008; intensity:0.85"></a-entity>
+    <a-entity light="type:directional; color:#fff5e8; intensity:2.8; castShadow:true" position="-3 5 4"></a-entity>
+    <a-entity light="type:point; color:#ffffff; intensity:3; distance:7; decay:1.5" position="0 0.5 3.5"></a-entity>
+
+    <!-- ── HEART PIVOT ── -->
+    <a-entity id="heartPivot" position="0 0 0">
+
+      <!-- Beating Heart model (with interior chambers) -->
+      <a-entity id="heartMesh" gltf-model="#heartModel" autoscale="size: 1.5" animation-mixer="clip: *; timeScale: 1"
+        class="clickable" shadow="cast:true; receive:true" visible="true">
+      </a-entity>
+
+      <!-- Exterior anatomical heart (Static) -->
+      <a-entity id="exteriorMesh" gltf-model="#exteriorModel" autoscale="size: 1.5" class="clickable"
+        shadow="cast:true; receive:true" visible="false">
+      </a-entity>
+
+      <!-- ── INTERIOR CHAMBER LABELS (toggled via button) ── -->
+      <!-- ── 3D ANATOMICAL LABELS — with billboarded leader lines ── -->
+      <a-entity id="labels3D" visible="false">
+
+        <!-- Right Atrium (Blue Side) -->
+        <a-entity position="0.55 0.35 0.35" class="label-entity" billboard data-part="rightAtrium">
+          <a-plane width="0.75" height="0.18"
+            material="color:#050a1a; opacity:0.9; transparent:true; shader:flat; side:double" radius="0.05"></a-plane>
+          <a-plane width="0.02" height="0.18" position="-0.375 0 0.002" material="color:#3399ff; shader:flat"></a-plane>
+          <a-text value="Right Atrium" color="#44aaff" width="1.7" align="center" position="0.02 0.04 0.005"></a-text>
+          <a-text value="Deoxygenated Inflow" color="#99aabb" width="1.3" align="center"
+            position="0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.5" rotation="0 0 70" position="-0.45 -0.2 -0.1"
+            material="color:#3399ff; opacity:0.6; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Right Ventricle -->
+        <a-entity position="0.65 -0.4 0.3" class="label-entity" billboard data-part="rightVentricle">
+          <a-plane width="0.75" height="0.18"
+            material="color:#050a1a; opacity:0.9; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="-0.375 0 0.002" material="color:#1177ff; shader:flat"></a-plane>
+          <a-text value="Right Ventricle" color="#4499ff" width="1.7" align="center"
+            position="0.02 0.04 0.005"></a-text>
+          <a-text value="Pumps to Lungs" color="#99aabb" width="1.3" align="center"
+            position="0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.5" rotation="0 0 85" position="-0.48 0.02 -0.1"
+            material="color:#1177ff; opacity:0.6; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Left Atrium (Red Side) -->
+        <a-entity position="-0.55 0.35 0.35" class="label-entity" billboard data-part="leftAtrium">
+          <a-plane width="0.75" height="0.18"
+            material="color:#1a050a; opacity:0.9; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="0.375 0 0.002" material="color:#ff3355; shader:flat"></a-plane>
+          <a-text value="Left Atrium" color="#ff4466" width="1.7" align="center" position="-0.02 0.04 0.005"></a-text>
+          <a-text value="Oxygenated Inflow" color="#cc99aa" width="1.3" align="center"
+            position="-0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.5" rotation="0 0 -70" position="0.45 -0.2 -0.1"
+            material="color:#ff3355; opacity:0.6; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Left Ventricle -->
+        <a-entity position="-0.65 -0.4 0.3" class="label-entity" billboard data-part="leftVentricle">
+          <a-plane width="0.75" height="0.18"
+            material="color:#1a050a; opacity:0.9; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="0.375 0 0.002" material="color:#ff1133; shader:flat"></a-plane>
+          <a-text value="Left Ventricle" color="#ff2244" width="1.7" align="center"
+            position="-0.02 0.04 0.005"></a-text>
+          <a-text value="Pumps to Body" color="#cc99aa" width="1.3" align="center"
+            position="-0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.5" rotation="0 0 -85" position="0.48 0.02 -0.1"
+            material="color:#ff1133; opacity:0.6; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Aorta -->
+        <a-entity position="-0.15 0.9 0.5" class="label-entity" billboard data-part="aorta">
+          <a-plane width="0.6" height="0.18"
+            material="color:#0a0a0a; opacity:0.95; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="-0.3 0 0.002" material="color:#ffaa00; shader:flat"></a-plane>
+          <a-text value="Aorta" color="#ffaa00" width="1.8" align="center" position="0.02 0.04 0.005"></a-text>
+          <a-text value="Main Artery" color="#bbbbbb" width="1.4" align="center" position="0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.45" rotation="90 0 0" position="0 -0.15 -0.1"
+            material="color:#ffaa00; opacity:0.7; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Pulmonary Artery -->
+        <a-entity position="0.25 0.9 0.5" class="label-entity" billboard data-part="pulmonaryArtery">
+          <a-plane width="0.8" height="0.18"
+            material="color:#0a0a0a; opacity:0.95; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="-0.4 0 0.002" material="color:#aa44ff; shader:flat"></a-plane>
+          <a-text value="Pulmonary Artery" color="#bb66ff" width="1.7" align="center"
+            position="0.02 0.04 0.005"></a-text>
+          <a-text value="To Lungs" color="#bbb" width="1.3" align="center" position="0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.4" rotation="90 0 0" position="0 -0.15 -0.1"
+            material="color:#aa44ff; opacity:0.7; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Tricuspid Valve -->
+        <a-entity position="0.45 0.0 0.4" class="label-entity" billboard data-part="tricuspidValve">
+          <a-plane width="0.75" height="0.18"
+            material="color:#051a05; opacity:0.9; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="-0.375 0 0.002" material="color:#00ff88; shader:flat"></a-plane>
+          <a-text value="Tricuspid Valve" color="#00ffaa" width="1.7" align="center"
+            position="0.02 0.04 0.005"></a-text>
+          <a-text value="Atrio-Ventricular" color="#aabbcc" width="1.3" align="center"
+            position="0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.4" rotation="0 0 90" position="-0.45 0 -0.1"
+            material="color:#00ff88; opacity:0.7; transparent:true"></a-cylinder>
+        </a-entity>
+
+        <!-- Mitral Valve -->
+        <a-entity position="-0.45 0.0 0.4" class="label-entity" billboard data-part="mitralValve">
+          <a-plane width="0.75" height="0.18"
+            material="color:#051a05; opacity:0.9; transparent:true; shader:flat; side:double"></a-plane>
+          <a-plane width="0.02" height="0.18" position="0.375 0 0.002" material="color:#00eeaa; shader:flat"></a-plane>
+          <a-text value="Mitral Valve" color="#00ffcc" width="1.7" align="center" position="-0.02 0.04 0.005"></a-text>
+          <a-text value="Bicuspid Valve" color="#aabbcc" width="1.3" align="center"
+            position="-0.02 -0.04 0.005"></a-text>
+          <a-cylinder radius="0.005" height="0.4" rotation="0 0 -90" position="0.45 0 -0.1"
+            material="color:#00ffaa; opacity:0.7; transparent:true"></a-cylinder>
+        </a-entity>
+
+      </a-entity><!-- /labels3D -->
+
+      <!-- ── BLOOD FLOW SYSTEM (Particle Engine) ── -->
+      <a-entity id="bloodFlowSystem" blood-particles="active: false"></a-entity>
+
+      <!-- ── VR INFO BOARD (attached to camera in VR) ── -->
+      <a-entity id="vrBoard" visible="false">
+        <a-plane width="1.5" height="0.6"
+          material="color:#080010; opacity:0.95; transparent:true; shader:flat"></a-plane>
+        <a-plane id="vrAccent" width="1.5" height="0.018" position="0 0.29 0.001"
+          material="color:#ff4466; opacity:1; shader:flat"></a-plane>
+        <a-text id="vrName" value="" color="#ffffff" width="2.8" align="center" position="0 0.19 0.012"></a-text>
+        <a-text id="vrDesc" value="" color="#aabbdd" width="2.5" align="center" position="0 0 0.012" baseline="top"
+          wrap-count="55"></a-text>
+        <a-text id="vrFacts" value="" color="#ff8899" width="2.8" align="center" position="0 -0.22 0.012"></a-text>
+      </a-entity>
+
+    <!-- ── SURGICAL THEATER ENVIRONMENT ── -->
+    <a-entity id="surgicalTheater">
+      <!-- Premium Glass Operating Pedestal -->
+      <a-entity position="0 -1.45 0">
+        <!-- Bottom Base -->
+        <a-circle rotation="-90 0 0" radius="2" material="color: #080a0f; opacity: 1; roughness: 0.9"></a-circle>
+        <!-- Top Glass Layer -->
+        <a-circle rotation="-90 0 0" radius="2.02" position="0 0.01 0" 
+          material="color: #00ffcc; opacity: 0.15; transparent: true; metalness: 1; roughness: 0; side: double">
+        </a-circle>
+        <!-- Glowing Rim -->
+        <a-ring rotation="-90 0 0" radius-inner="1.98" radius-outer="2.02" position="0 0.02 0"
+          color="#00ffcc" opacity="0.8" animation="property: opacity; from: 0.8; to: 0.3; dir: alternate; loop: true; dur: 1500">
+        </a-ring>
+      </a-entity>
+
+      <!-- Overhead Surgical Lights (Subtle) -->
+      <a-entity id="overheadLights" position="0 5 0">
+        <a-light type="spot" position="-2 0 -2" rotation="-90 0 0" intensity="0.4" color="#ffffff" distance="10" angle="35"></a-light>
+        <a-light type="spot" position="2 0 -2" rotation="-90 0 0" intensity="0.4" color="#ffffff" distance="10" angle="35"></a-light>
+        <a-light type="spot" position="-2 0 2" rotation="-90 0 0" intensity="0.4" color="#ffffff" distance="10" angle="35"></a-light>
+        <a-light type="spot" position="2 0 2" rotation="-90 0 0" intensity="0.4" color="#ffffff" distance="10" angle="35"></a-light>
+      </a-entity>
+    </a-entity>
+
+    </a-entity><!-- /heartPivot -->
+
+    <!-- ── CAMERA RIG ── -->
+    <a-entity id="rig" position="0 0 3.8">
+      <a-camera id="mainCamera" position="0 0 0" look-controls="pointerLockEnabled: false"
+        wasd-controls="enabled: false" fov="65">
+        <!-- 3D AI HUD Overlay - Positioned and Scaled via JS for Responsiveness -->
+        <a-entity id="aiHudEntity" ai-hud></a-entity>
+      </a-camera>
+
+      <script>
+        // Dynamic HUD Responsiveness Script
+        function adjustHUD() {
+          const hud = document.getElementById('aiHudEntity');
+          if (!hud) return;
+          
+          const isMobile = window.innerWidth < 768 || (window.innerWidth / window.innerHeight < 1.0);
+          
+          if (isMobile) {
+            // On mobile, center the HUD more and shrink it slightly to fit narrow viewports
+            hud.setAttribute('position', '0.0 -0.45 -1.2');
+            hud.setAttribute('scale', '0.18 0.18 0.18');
+          } else {
+            // On desktop, keep it in the bottom right corner
+            hud.setAttribute('position', '0.85 -0.45 -1.4');
+            hud.setAttribute('scale', '0.22 0.22 0.22');
+          }
+        }
+        window.addEventListener('resize', adjustHUD);
+        // Initial adjust after scene loads
+        setTimeout(adjustHUD, 1500);
+      </script>
+      <!-- VR Controllers -->
+      <a-entity id="leftHand" hand-controls="hand:left;  handModelStyle:lowPoly; color:#cc3344"
+        raycaster="objects:.clickable,.label-entity; far:30; showLine:true; lineColor:#ff4466; lineOpacity:0.7"></a-entity>
+      <a-entity id="rightHand" hand-controls="hand:right; handModelStyle:lowPoly; color:#cc3344"
+        raycaster="objects:.clickable,.label-entity; far:30; showLine:true; lineColor:#ff4466; lineOpacity:0.7"></a-entity>
+    </a-entity>
+
+  </a-scene>
+
+  <!-- ─────────────────────── SCRIPT ─────────────────────── -->
+  <script>
+    // ── ANATOMY DATA ──────────────────────────────────────────────────────────
+    const PARTS = {
+      rightAtrium: {
+        color: '#e74c3c', name: 'Right Atrium',
+        desc: 'The right atrium receives deoxygenated blood from the body via the superior and inferior vena cava, then passes it to the right ventricle through the tricuspid valve.',
+        facts: [{ val: '~57 mL', lbl: 'Volume' }, { val: 'Tricuspid', lbl: 'Valve' }, { val: 'Low', lbl: 'Pressure' }, { val: 'Dark Red', lbl: 'Blood' }],
+        funcs: ['Collects deoxygenated blood from body', 'Passes blood through tricuspid valve', 'Houses the sinoatrial (SA) node', 'Initiates the heartbeat signal']
+      },
+      rightVentricle: {
+        color: '#c0392b', name: 'Right Ventricle',
+        desc: 'The right ventricle pumps deoxygenated blood to the lungs via the pulmonary artery. It has thinner walls than the left ventricle.',
+        facts: [{ val: '~130 mL', lbl: 'Volume' }, { val: 'Pulmonary', lbl: 'Valve' }, { val: '~25 mmHg', lbl: 'Pressure' }, { val: 'To Lungs', lbl: 'Destination' }],
+        funcs: ['Pumps deoxygenated blood to lungs', 'Receives blood from right atrium', 'Generates pulmonary pressure', 'Thinner walls than left ventricle']
+      },
+      leftAtrium: {
+        color: '#2980b9', name: 'Left Atrium',
+        desc: 'The left atrium receives oxygenated blood from the lungs via four pulmonary veins, passing it to the left ventricle through the mitral valve.',
+        facts: [{ val: '~45 mL', lbl: 'Volume' }, { val: 'Mitral', lbl: 'Valve' }, { val: 'Pulm. Veins', lbl: 'Source' }, { val: 'Bright Red', lbl: 'Blood' }],
+        funcs: ['Receives oxygenated blood from lungs', 'Passes blood through mitral valve', 'Acts as a pressure buffer', 'Maintains pulmonary venous pressure']
+      },
+      leftVentricle: {
+        color: '#1a7fc1', name: 'Left Ventricle',
+        desc: 'The most powerful chamber with the thickest walls. It generates high pressure to pump oxygenated blood through the aorta to the entire body.',
+        facts: [{ val: '~130 mL', lbl: 'Volume' }, { val: 'Aortic', lbl: 'Valve' }, { val: '~120 mmHg', lbl: 'Pressure' }, { val: 'Whole Body', lbl: 'Supplies' }],
+        funcs: ['Pumps oxygenated blood to the body', 'Generates systemic circulation pressure', 'Has thickest myocardial walls', 'Primary driver of cardiac output']
+      },
+      aorta: {
+        color: '#e67e22', name: 'Aorta',
+        desc: 'The largest artery in the body. It carries oxygenated blood from the left ventricle and distributes it through branches to all organs.',
+        facts: [{ val: '~2.5 cm', lbl: 'Diameter' }, { val: '~40 cm', lbl: 'Length' }, { val: 'Elastic', lbl: 'Wall Type' }, { val: 'Systemic', lbl: 'Circulation' }],
+        funcs: ['Carries oxygenated blood from heart', 'Branches to all major organs', 'Maintains diastolic pressure', 'Largest artery in the body']
+      },
+      pulmonaryArtery: {
+        color: '#9b59b6', name: 'Pulmonary Artery',
+        desc: 'The only artery carrying deoxygenated blood. It transports blood from the right ventricle to the lungs for gas exchange.',
+        facts: [{ val: '~3 cm', lbl: 'Diameter' }, { val: '~15 mmHg', lbl: 'Pressure' }, { val: 'Dark Red', lbl: 'Blood' }, { val: 'To Lungs', lbl: 'Direction' }],
+        funcs: ['Carries deoxygenated blood to lungs', 'Only artery without oxygenated blood', 'Bifurcates into left & right branches', 'Enables gas exchange in alveoli']
+      },
+      tricuspidValve: {
+        color: '#27ae60', name: 'Tricuspid Valve',
+        desc: 'A three-leaflet (three-cusp) atrioventricular valve between the right atrium and right ventricle. It prevents backflow of blood during ventricular contraction.',
+        facts: [{ val: '3 cusps', lbl: 'Leaflets' }, { val: 'RA → RV', lbl: 'Position' }, { val: 'AV Valve', lbl: 'Type' }, { val: 'Backflow', lbl: 'Prevents' }],
+        funcs: ['Prevents blood backflow into RA', 'Opens during diastole (filling)', 'Closes during systole (pumping)', 'Held by chordae tendineae']
+      },
+      mitralValve: {
+        color: '#16a085', name: 'Mitral Valve',
+        desc: 'A bicuspid (two-leaflet) atrioventricular valve between the left atrium and left ventricle. Also called the bicuspid valve.',
+        facts: [{ val: '2 cusps', lbl: 'Leaflets' }, { val: 'LA → LV', lbl: 'Position' }, { val: 'Bicuspid', lbl: 'Also Known' }, { val: 'Backflow', lbl: 'Prevents' }],
+        funcs: ['Controls flow from LA to LV', 'Opens during left ventricular filling', 'Closes during left ventricular pumping', 'Most commonly diseased valve']
+      }
+    };
+
+    const DISEASES = {
+      heart_attack: {
+        color: '#ff3355', name: 'Myocardial Infarction',
+        desc: 'Commonly known as a Heart Attack. A blockage in the coronary arteries prevents oxygen from reaching the heart muscle, causing tissue death (ischemia, visible as darkened tissue).',
+        facts: [{ val: 'High', lbl: 'Risk' }, { val: '100-160', lbl: 'BPM Range' }, { val: 'Ischemia', lbl: 'Tissue State' }],
+        funcs: ['Blockage in coronary arteries', 'Extreme sympathetic stress response', 'ST-Segment elevation on ECG']
+      },
+      cardiomyopathy: {
+        color: '#aa55ff', name: 'Dilated Cardiomyopathy',
+        desc: 'The heart chambers become enlarged and the muscle weakens. The heart often beats faster to compensate for its inability to pump a full volume of blood.',
+        facts: [{ val: 'Enlarged', lbl: 'Heart Size' }, { val: '90-130', lbl: 'BPM Range' }, { val: 'Weak', lbl: 'Contractility' }],
+        funcs: ['Chamber dilation (stretching)', 'Compensatory Tachycardia', 'Reduced Ejection Fraction']
+      },
+      vfib: {
+        color: '#ffaa00', name: 'Ventricular Fibrillation',
+        desc: 'A chaotic electrical state where the heart simply quivers. There is no coordinated contraction and zero effective blood flow.',
+        facts: [{ val: 'Critical', lbl: 'Status' }, { val: 'Disorganized', lbl: 'Rate' }, { val: 'None', lbl: 'Output' }],
+        funcs: ['Chaotic electrical signals', 'No pulse produced', 'Immediate life threat']
+      },
+      heart_block: {
+        color: '#00ffcc', name: 'Atrioventricular (AV) Block',
+        desc: 'A delay or complete interruption of the electrical signal between the atria and the ventricles. This results in an abnormally slow heartbeat.',
+        facts: [{ val: 'Blocked', lbl: 'Pathway' }, { val: '30-50', lbl: 'BPM Range' }, { val: 'Bradycardia', lbl: 'Type' }],
+        funcs: ['Electrical signal pause at AV node', 'Severe Bradycardia', 'PR interval prolongation']
+      }
+    };
+
+    // ── STATE ──────────────────────────────────────────────────────────────────
+    let labelsOn = false;
+    let spinOn = false;
+    let beatOn = true;  // Healthy heart starts alive by default
+    let flowOn = false;
+    let inVR = false;
+    let autoId = null;
+    let rotX = 0, rotY = 0;
+    let dragging = false, lastX = 0, lastY = 0;
+
+
+    // ── SET HEART MIXER SPEED — direct, reliable, never breaks the animation ──
+    function setHeartSpeed(ts) {
+      // Direct THREE.js mixer access — fastest, most reliable approach
+      // Does NOT call setAttribute so animation is never restarted
+      if (window._heartMixer) {
+        window._heartMixer.timeScale = ts;
+        return;
+      }
+      // Fallback: try to grab mixer from component
+      const mesh = document.getElementById('heartMesh');
+      if (mesh && mesh.components && mesh.components['animation-mixer'] && mesh.components['animation-mixer'].mixer) {
+        window._heartMixer = mesh.components['animation-mixer'].mixer;
+        window._heartMixer.timeScale = ts;
+      }
+    }
+
+    // ── SHOW PART ──────────────────────────────────────────────────────────────
+    function showPart(key, btn) {
+      showPart.__overview = false;
+      const p = PARTS[key];
+      if (!p) return;
+
+      // Toggle off if already active
+      if (btn && btn.classList.contains('active')) {
+        closePanel();
+        return;
+      }
+
+      const panel = document.getElementById('infoPanel');
+      panel.style.setProperty('--pc', p.color);
+      document.getElementById('infoDot').style.cssText = `background:${p.color}; box-shadow:0 0 8px ${p.color}`;
+      document.getElementById('infoDivider').style.background = `linear-gradient(to right, ${p.color}, transparent)`;
+      document.getElementById('infoName').textContent = p.name;
+      document.getElementById('infoDesc').textContent = p.desc;
+      document.getElementById('infoFacts').innerHTML = p.facts.map(f =>
+        `<div class="fact-card"><span class="fact-val">${f.val}</span><span class="fact-lbl">${f.lbl}</span></div>`).join('');
+      document.getElementById('infoFuncs').innerHTML = p.funcs.map(f => `<li>${f}</li>`).join('');
+      panel.classList.add('visible');
+
+      document.querySelectorAll('.part-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+
+      updateVRBoard(p);
+    }
+
+    function closePanel() {
+      document.getElementById('infoPanel').classList.remove('visible');
+      document.querySelectorAll('.part-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('vrBoard').setAttribute('visible', false);
+    }
+
+    function updateVRBoard(p) {
+      document.getElementById('vrName').setAttribute('value', p.name);
+      document.getElementById('vrDesc').setAttribute('value', p.desc.substring(0, 150) + (p.desc.length > 150 ? '…' : ''));
+      document.getElementById('vrFacts').setAttribute('value', p.facts.map(f => `${f.lbl}: ${f.val}`).join('  |  '));
+      document.getElementById('vrAccent').setAttribute('material', `color:${p.color}; opacity:1; shader:flat`);
+      if (inVR) document.getElementById('vrBoard').setAttribute('visible', true);
+    }
+
+    // ── CHAMBER LABELS TOGGLE ─────────────────────────────────────────────────
+    function toggleLabels() {
+      labelsOn = !labelsOn;
+      document.getElementById('labels3D').setAttribute('visible', labelsOn);
+      const btn = document.getElementById('btnLabels');
+      btn.classList.toggle('active', labelsOn);
+      btn.textContent = labelsOn ? '🏷️ Hide Labels' : '🏷️ Chamber Labels';
+      document.getElementById('chamberBadge').style.display = labelsOn ? 'block' : 'none';
+    }
+
+    // ── AUTO-ROTATE ────────────────────────────────────────────────────────────
+    function toggleSpin() {
+      spinOn = !spinOn;
+      spinOn ? startSpin() : stopSpin();
+      document.getElementById('btnSpin').classList.toggle('active', spinOn);
+    }
+    function startSpin() { stopSpin(); autoId = setInterval(() => { rotY += 1.5; applyRot(); }, 16); }
+    function stopSpin() { if (autoId) { clearInterval(autoId); autoId = null; } }
+
+    // ── PATHOLOGY & BPM REGULATOR ──────────────────────────────────────────────
+    window.targetBPM = 72;
+    window.isFibrillation = false;
+    window.isAVBlock = false;
+    window.currentDisease = 'none';
+    window.currentSpeedModifier = 1.0;
+
+    let audioMuted = true;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null;
+
+    function toggleMute() {
+      audioMuted = !audioMuted;
+      document.getElementById('btnMute').innerText = audioMuted ? '🔇' : '🔊';
+      if (!audioCtx) audioCtx = new AudioContext();
+      if (!audioMuted && audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    function toggleBeat() {
+      beatOn = !beatOn;
+      const btn = document.getElementById('btnBeat');
+      if (btn) btn.classList.toggle('active', beatOn);
+
+      if (beatOn && targetBPM > 0) {
+        ecgTime = cycleDuration;
+        setHeartSpeed(currentSpeedModifier);
+      } else {
+        setHeartSpeed(0); // Freeze GLB animation
+      }
+      applyBPM();
+    }
+
+    function applyBPM() {
+      const bpmText = document.getElementById('bpmReadout');
+      const statusText = document.getElementById('ecgStatusText');
+      const intMesh = document.getElementById('heartMesh');
+      if (bpmText) bpmText.innerText = targetBPM;
+
+      currentSpeedModifier = targetBPM / 72.0;
+      let ts = currentSpeedModifier;
+
+      if (!beatOn || targetBPM == 0) {
+        ts = 0;
+        statusText.innerText = "ASYSTOLE (FLATLINE)";
+        statusText.style.color = "#ff3333";
+      } else if (isFibrillation) {
+        statusText.innerText = "V-FIBRILLATION";
+        statusText.style.color = "#ffaa00";
+      } else if (currentDisease === 'heart_attack') {
+        statusText.innerText = "STEMI (HEART ATTACK)";
+        statusText.style.color = "#ff3355";
+      } else if (currentDisease === 'cardiomyopathy') {
+        statusText.innerText = "HEART FAILURE (DCM)";
+        statusText.style.color = "#aa55ff";
+      } else if (isAVBlock) {
+        statusText.innerText = "AV BLOCK (PAUSE)";
+        statusText.style.color = "#00ffcc";
+      } else if (targetBPM < 60) {
+        statusText.innerText = "BRADYCARDIA";
+        statusText.style.color = "#00ffcc";
+      } else if (targetBPM <= 100) {
+        statusText.innerText = "NORMAL SINUS";
+        statusText.style.color = "#00ffaa";
+      } else {
+        statusText.innerText = "TACHYCARDIA";
+        statusText.style.color = "#ff4466";
+      }
+
+      // Control GLB animation speed directly via mixer — never breaks
+      setHeartSpeed(ts);
+    }
+
+    function changeBPM(val) {
+      targetBPM = parseInt(val);
+      if (targetBPM > 0) isFibrillation = false;
+      if (targetBPM > 0 && !beatOn) toggleBeat();
+      else applyBPM();
+    }
+
+    function applyDisease(diseaseId) {
+      // 1. Reset everything
+      isFibrillation = false;
+      isAVBlock = false;
+      currentDisease = diseaseId;
+      document.getElementById('heartMesh').setAttribute('autoscale', 'size: 1.5');
+
+      // Reset mesh color (if it was darkened) and find the group containing the actual sub-meshes
+      const hObj = document.getElementById('heartMesh').getObject3D('mesh');
+      if (hObj) {
+        hObj.traverse(node => {
+          if (node.isMesh && node.material && node.material.color) {
+            // Restore default (GLTF standard baseColor is usually white when textured)
+            node.material.color.setHex(0xffffff);
+          }
+        });
+      }
+
+      if (diseaseId === 'none') {
+        document.getElementById('bpmSlider').value = 72;
+        changeBPM(72);
+        if (showPart.__overview) closePanel();
+        return;
+      }
+
+      const d = DISEASES[diseaseId];
+      if (!d) return;
+
+      // 2. Apply Custom Disease Logic
+      if (diseaseId === 'heart_attack') {
+        document.getElementById('bpmSlider').value = 135;
+        changeBPM(135);
+        if (hObj) {
+          hObj.traverse(node => { if (node.isMesh && node.material && node.material.color) node.material.color.setHex(0x553355); });
+        }
+      } else if (diseaseId === 'cardiomyopathy') {
+        document.getElementById('bpmSlider').value = 105;
+        changeBPM(105);
+        document.getElementById('heartMesh').setAttribute('autoscale', 'size: 1.85');
+        if (hObj) {
+          hObj.traverse(node => { if (node.isMesh && node.material && node.material.color) node.material.color.setHex(0xffcccc); });
+        }
+      } else if (diseaseId === 'vfib') {
+        document.getElementById('bpmSlider').value = 180;
+        triggerFibrillation();
+        if (hObj) {
+          hObj.traverse(node => { if (node.isMesh && node.material && node.material.color) node.material.color.setHex(0xffaa44); });
+        }
+      } else if (diseaseId === 'heart_block') {
+        isAVBlock = true;
+        document.getElementById('bpmSlider').value = 35;
+        changeBPM(35);
+        if (hObj) {
+          hObj.traverse(node => { if (node.isMesh && node.material && node.material.color) node.material.color.setHex(0xaaccff); });
+        }
+      }
+
+      // 3. Populate and Show Info Panel using existing UI
+      const panel = document.getElementById('infoPanel');
+      panel.style.setProperty('--pc', d.color);
+      document.getElementById('infoDot').style.cssText = `background:${d.color}; box-shadow:0 0 8px ${d.color}`;
+      document.getElementById('infoDivider').style.background = `linear-gradient(to right, ${d.color}, transparent)`;
+      document.getElementById('infoName').textContent = d.name;
+      document.getElementById('infoDesc').textContent = d.desc;
+      document.getElementById('infoFacts').innerHTML = d.facts.map(f =>
+        `<div class="fact-card"><span class="fact-val">${f.val}</span><span class="fact-lbl">${f.lbl}</span></div>`).join('');
+      document.getElementById('infoFuncs').innerHTML = d.funcs.map(f => `<li>${f}</li>`).join('');
+      panel.classList.add('visible');
+      showPart.__overview = true; // Hijack overview flag to allow closing normally
+    }
+
+    function triggerFibrillation() {
+      isFibrillation = true;
+      if (!beatOn && currentView === 'interior') toggleBeat();
+      else applyBPM();
+    }
+
+    // Erratic beating handler for Fibrillation
+    setInterval(() => {
+      if (isFibrillation && beatOn && currentView === 'interior') {
+        currentSpeedModifier = 0.5 + Math.random() * 2.5;
+        document.getElementById('heartMesh').setAttribute('animation-mixer', `timeScale: ${currentSpeedModifier}`);
+      }
+    }, 800);
+
+    // ── LUB-DUB SOUND SYNTHESIS ───────────────────────────────────────────────
+    function playLubDub() {
+      if (audioMuted || !audioCtx || audioCtx.state === 'suspended' || targetBPM === 0 || !beatOn) return;
+      const t = audioCtx.currentTime;
+
+      // S1 (Lub)
+      const osc1 = audioCtx.createOscillator();
+      const gain1 = audioCtx.createGain();
+      osc1.frequency.setValueAtTime(65, t);
+      osc1.frequency.exponentialRampToValueAtTime(0.01, t + 0.1);
+      gain1.gain.setValueAtTime(0.8, t);
+      gain1.gain.exponentialRampToValueAtTime(0.01, t + 0.1);
+      osc1.connect(gain1); gain1.connect(audioCtx.destination);
+      osc1.start(t); osc1.stop(t + 0.1);
+
+      // S2 (Dub)
+      const delay = Math.max(0.15, 0.35 / currentSpeedModifier);
+      const osc2 = audioCtx.createOscillator();
+      const gain2 = audioCtx.createGain();
+      osc2.frequency.setValueAtTime(45, t + delay);
+      osc2.frequency.exponentialRampToValueAtTime(0.01, t + delay + 0.15);
+      gain2.gain.setValueAtTime(0.9, t + delay);
+      gain2.gain.exponentialRampToValueAtTime(0.01, t + delay + 0.15);
+      osc2.connect(gain2); gain2.connect(audioCtx.destination);
+      osc2.start(t + delay); osc2.stop(t + delay + 0.15);
+    }
+
+    // ── HEARTBEAT & BLOOD FLOW ─────────────────────────────────────────────────
+    function toggleBeat() {
+      beatOn = !beatOn;
+      document.getElementById('btnBeat').classList.toggle('active', beatOn);
+      applyBPM();
+    }
+
+    function toggleFlow() {
+      flowOn = !flowOn;
+      document.getElementById('btnFlow').classList.toggle('active', flowOn);
+      document.getElementById('bloodFlowSystem').setAttribute('blood-particles', 'active', flowOn);
+    }
+
+    // ── DRAG-TO-ROTATE ─────────────────────────────────────────────────────────
+    function applyRot() {
+      rotX = Math.max(-90, Math.min(90, rotX));
+      document.getElementById('heartPivot').setAttribute('rotation', `${rotX} ${rotY} 0`);
+    }
+
+    function handleDragStart(x, y, target) {
+      if (inVR) return;
+      if (target && target.closest('#topbar, #partSelector, #infoPanel, #hint, #chamberBadge, #vrGuide, #ecgContainer')) return;
+      dragging = true; lastX = x; lastY = y;
+      if (spinOn) stopSpin();
+      document.body.style.cursor = 'grabbing';
+    }
+
+    function handleDragMove(x, y) {
+      if (!dragging) return;
+      rotY += (x - lastX) * 2.0;
+      rotX += (y - lastY) * 2.0;
+      applyRot();
+      lastX = x; lastY = y;
+    }
+
+    function handleDragEnd() {
+      if (!dragging) return;
+      dragging = false;
+      document.body.style.cursor = 'default';
+      if (spinOn) startSpin();
+    }
+
+    // Mouse events
+    document.addEventListener('mousedown', e => { if (e.button === 0) handleDragStart(e.clientX, e.clientY, e.target); });
+    document.addEventListener('mousemove', e => handleDragMove(e.clientX, e.clientY));
+    document.addEventListener('mouseup', handleDragEnd);
+
+    // Touch events
+    document.addEventListener('touchstart', e => {
+      if (e.touches.length === 1) handleDragStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
+    }, { passive: false });
+    document.addEventListener('touchmove', e => {
+      if (dragging && e.touches.length === 1) { e.preventDefault(); handleDragMove(e.touches[0].clientX, e.touches[0].clientY); }
+    }, { passive: false });
+    document.addEventListener('touchend', handleDragEnd);
+
+    // ── VIEW TOGGLE (EXTERIOR vs INTERIOR) ───────────────────────────────────────
+    let currentView = 'interior';
+    function toggleView() {
+      const isExt = currentView === 'interior';
+      currentView = isExt ? 'exterior' : 'interior';
+
+      const intMesh = document.getElementById('heartMesh');
+      const extMesh = document.getElementById('exteriorMesh');
+      const btnView = document.getElementById('btnView');
+      const labels = document.getElementById('labels3D');
+
+      if (isExt) {
+        intMesh.setAttribute('visible', false);
+        extMesh.setAttribute('visible', true);
+        btnView.innerText = "👁️ Switch to Interior View";
+        document.getElementById('ecgContainer').classList.add('hidden'); // Hide ECG for exterior
+
+        // Hide labels and pause animations for the clinical exterior view
+        labels.setAttribute('visible', false);
+        window._labelsOffBeforeExt = !labelsOn; // remember state
+        document.getElementById('btnLabels').classList.remove('active');
+        labelsOn = false;
+
+        if (beatOn) toggleBeat();
+        if (flowOn) toggleFlow();
+        if (journeyOn) toggleJourney();
+      } else {
+        intMesh.setAttribute('visible', true);
+        extMesh.setAttribute('visible', false);
+        btnView.innerText = "👁️ Switch to Exterior View";
+        document.getElementById('ecgContainer').classList.remove('hidden');
+
+        // Auto-restore heartbeat for the interior view
+        if (!beatOn) toggleBeat();
+      }
+    }
+
+    // ── RBC JOURNEY TOGGLE ─────────────────────────────────────────────────────
+    let journeyOn = false;
+    function toggleJourney() {
+      journeyOn = !journeyOn;
+      document.querySelector('a-scene').setAttribute('blood-journey', 'active', journeyOn);
+      document.getElementById('btnJourney').classList.toggle('active', journeyOn);
+
+      // Handle UI and auto-play animations
+      if (journeyOn) {
+        document.getElementById('partSelector').style.display = 'none';
+        document.getElementById('hint').style.display = 'none';
+        closePanel();
+        if (spinOn) toggleSpin(); // Turn off spin, it makes user dizzy
+        if (!beatOn) toggleBeat(); // Auto-start the heart beating
+        if (!flowOn) toggleFlow(); // Auto-start the fluid dots flow
+      } else {
+        document.getElementById('partSelector').style.display = '';
+        document.getElementById('hint').style.display = '';
+      }
+    }
+
+    // ── SCROLL TO ZOOM ─────────────────────────────────────────────────────────
+    let camZ = window._camZ || 4.0;
+    document.addEventListener('wheel', e => {
+      if (inVR) return;
+      e.preventDefault();
+      camZ = window._camZ = Math.max(1.5, Math.min(10.0, (window._camZ || camZ) + e.deltaY * 0.003));
+      document.getElementById('rig').setAttribute('position', `0 0 ${camZ.toFixed(2)}`);
+    }, { passive: false });
+
+    // ── LIVE ECG RENDERER ──────────────────────────────────────────────────────
+    const ecgCanvas = document.getElementById('ecgCanvas');
+    const ecgCtx = ecgCanvas.getContext('2d');
+    let ecgX = 0, lastEcgX = 0, lastEcgY = 30;
+
+    // State variables
+    let ecgTime = 0;
+    let cycleDuration = 1.0;
+    let isDroppedBeat = false;
+    let lastTime = performance.now();
+
+    // 1. Mathematically accurate ECG using Gaussian waves
+    function ecgWave(t, disease, isDropped) {
+      let y = 30; // Baseline
+      if (!beatOn || journeyOn || targetBPM == 0) return 30;
+
+      if (disease === 'vfib') {
+        return 30 + (Math.random() - 0.5) * 20;
+      }
+
+      let p_a = -3, p_t = 0.20, p_b = 0.025;
+      let q_a = 4, q_t = 0.37, q_b = 0.01;
+      let r_a = -35, r_t = 0.40, r_b = 0.012;
+      let s_a = 15, s_t = 0.43, s_b = 0.015;
+      let t_a = -6, t_t = 0.65, t_b = 0.05;
+
+      if (disease === 'cardiomyopathy') {
+        let ampMap = 0.4; // Reduced amplitude
+        p_a *= ampMap; q_a *= ampMap; r_a *= ampMap; s_a *= ampMap; t_a *= ampMap;
+      }
+
+      if (disease === 'heart_attack') {
+        // ST Elevation (STEMI)
+        s_a = 0;
+        t_t = 0.55;
+        t_a = -12;
+      }
+
+      if (disease === 'heart_block') {
+        // PR Prolongation
+        q_t += 0.15; r_t += 0.15; s_t += 0.15; t_t += 0.15;
+      }
+
+      function gauss(a, center, b) {
+        return a * Math.exp(-Math.pow(t - center, 2) / (2 * Math.pow(b, 2)));
+      }
+
+      y += gauss(p_a, p_t, p_b);
+
+      if (!isDropped) {
+        y += gauss(q_a, q_t, q_b);
+        y += gauss(r_a, r_t, r_b);
+        y += gauss(s_a, s_t, s_b);
+
+        if (disease === 'heart_attack') {
+          y -= 8 * Math.exp(-Math.pow(t - 0.48, 2) / (2 * Math.pow(0.06, 2)));
+        }
+        y += gauss(t_a, t_t, t_b);
+      }
+
+      return y;
+    }
+
+    // 2. State & Timing Update
+    function updateECG(deltaTime) {
+      if (targetBPM === 0 || !beatOn || journeyOn) {
+        ecgTime = 0;
+        return;
+      }
+
+      cycleDuration = 60 / targetBPM;
+      ecgTime += deltaTime;
+
+      if (ecgTime >= cycleDuration) {
+        ecgTime -= cycleDuration;
+
+        // Occasionally miss a beat during Heart Block
+        if (currentDisease === 'heart_block' && Math.random() < 0.3) {
+          isDroppedBeat = true;
+        } else {
+          isDroppedBeat = false;
+          // Play Audio syncing with the start of a pulse!
+          if (currentView === 'interior') {
+            playLubDub();
+          }
+        }
+      }
+    }
+
+    // 3. Canvas Rendering Subsystem
+    function drawECG(deltaTime) {
+      if (!ecgCtx) return;
+
+      let speed = 96 * deltaTime;
+      if (currentDisease === 'vfib') speed = 120 * deltaTime;
+
+      ecgCtx.fillStyle = 'rgba(5, 12, 10, 1)';
+      ecgCtx.fillRect(ecgX, 0, Math.max(speed + 8, 10), 60);
+
+      ecgCtx.beginPath();
+      ecgCtx.moveTo(lastEcgX, lastEcgY);
+
+      let steps = Math.max(1, Math.ceil(speed * 3));
+      let yFinal = lastEcgY;
+
+      for (let i = 1; i <= steps; i++) {
+        let subDt = deltaTime * (i / steps);
+        let subTime = ecgTime - deltaTime + subDt;
+        // Wrap subTime into [0, cycleDuration)
+        subTime = ((subTime % cycleDuration) + cycleDuration) % cycleDuration;
+        let t = subTime / cycleDuration;
+
+        let subY = ecgWave(t, currentDisease, isDroppedBeat);
+        let subX = lastEcgX + (i / steps) * speed;
+
+        ecgCtx.lineTo(subX, subY);
+        yFinal = subY;
+      }
+
+      ecgCtx.strokeStyle = '#00ffaa';
+      ecgCtx.lineWidth = 1.5;
+      ecgCtx.lineJoin = 'round';
+      ecgCtx.lineCap = 'round';
+      ecgCtx.stroke();
+
+      lastEcgY = yFinal;
+      lastEcgX = ecgX = ecgX + speed;
+
+      if (ecgX >= 320) {
+        ecgX = 0;
+        lastEcgX = 0;
+      }
+    }
+
+    function renderECGLoop() {
+      const now = performance.now();
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      updateECG(dt);
+      drawECG(dt);
+
+      requestAnimationFrame(renderECGLoop);
+    }
+    requestAnimationFrame(renderECGLoop);
+
+    // ── VR EVENTS ──────────────────────────────────────────────────────────────
+    document.addEventListener('DOMContentLoaded', () => {
+      const scene = document.querySelector('a-scene');
+      const cam = document.getElementById('mainCamera');
+
+      scene.addEventListener('enter-vr', () => {
+        inVR = true;
+        const board = document.getElementById('vrBoard');
+        cam.appendChild(board);
+        board.setAttribute('position', '0 -0.3 -1.5');
+        board.setAttribute('visible', false);
+        ['topbar', 'partSelector', 'infoPanel', 'hint'].forEach(id =>
+          document.getElementById(id).style.display = 'none');
+      });
+
+      scene.addEventListener('exit-vr', () => {
+        inVR = false;
+        const board = document.getElementById('vrBoard');
+        document.getElementById('heartPivot').appendChild(board);
+        board.setAttribute('visible', false);
+        ['topbar', 'partSelector', 'hint'].forEach(id =>
+          document.getElementById(id).style.display = '');
+      });
+
+      scene.addEventListener('loaded', () => {
+        // Label clicks
+        document.querySelectorAll('.label-entity').forEach(el => {
+          el.addEventListener('click', () => {
+            const btn = document.querySelector(`.part-btn[onclick*="${el.dataset.part}"]`);
+            showPart(el.dataset.part, btn);
+          });
+        });
+
+        // Smart Heart Click Logic
+        function handleHeartClick(e) {
+          if (!e.detail || !e.detail.intersection) return;
+          let foundKey = null;
+          const meshName = e.detail.intersection.object ? e.detail.intersection.object.name.toLowerCase() : '';
+          if (meshName.includes('right') && meshName.includes('atrium')) foundKey = 'rightAtrium';
+          else if (meshName.includes('right') && meshName.includes('ventricle')) foundKey = 'rightVentricle';
+          else if (meshName.includes('left') && meshName.includes('atrium')) foundKey = 'leftAtrium';
+          else if (meshName.includes('left') && meshName.includes('ventricle')) foundKey = 'leftVentricle';
+          else if (meshName.includes('aort')) foundKey = 'aorta';
+          else if ((meshName.includes('pulmonary') && (meshName.includes('artery') || meshName.includes('trunk'))) || meshName === 'pa') foundKey = 'pulmonaryArtery';
+          else if (meshName.includes('tricuspid')) foundKey = 'tricuspidValve';
+          else if (meshName.includes('mitral') || meshName.includes('bicuspid')) foundKey = 'mitralValve';
+
+          if (!foundKey) {
+            const hit = e.detail.intersection.point;
+            const centers = {
+              rightAtrium: new THREE.Vector3(0.55, 0.35, 0.35),
+              rightVentricle: new THREE.Vector3(0.65, -0.4, 0.3),
+              leftAtrium: new THREE.Vector3(-0.55, 0.35, 0.35),
+              leftVentricle: new THREE.Vector3(-0.65, -0.4, 0.3),
+              aorta: new THREE.Vector3(-0.15, 0.9, 0.5),
+              pulmonaryArtery: new THREE.Vector3(0.25, 0.9, 0.5),
+              tricuspidValve: new THREE.Vector3(0.45, 0.0, 0.4),
+              mitralValve: new THREE.Vector3(-0.45, 0.0, 0.4)
+            };
+            let closestDist = Infinity;
+            for (const [key, pos] of Object.entries(centers)) {
+              const dist = hit.distanceTo(pos);
+              if (dist < closestDist) { closestDist = dist; foundKey = key; }
+            }
+            if (closestDist > 0.75) foundKey = null;
+          }
+
+          if (foundKey) {
+            const btn = document.querySelector(`.part-btn[onclick*="${foundKey}"]`);
+            showPart(foundKey, btn);
+          } else {
+            if (document.getElementById('infoPanel').classList.contains('visible') && showPart.__overview) {
+              closePanel();
+              showPart.__overview = false;
+            } else {
+              showPartOverview();
+            }
+          }
+        }
+
+        function showPartOverview() {
+          const p = {
+            color: '#ff4466', name: currentView === 'interior' ? 'Beating Heart (Interior)' : 'Human Heart (Exterior)',
+            desc: 'A fist-sized muscular organ that pumps blood. Select a specific chamber or artery for anatomical data.',
+            facts: [{ val: '~300g', lbl: 'Weight' }, { val: '72bpm', lbl: 'Rate' }, { val: '5L/m', lbl: 'Flow' }, { val: '4', lbl: 'Chambers' }],
+            funcs: ['Circulate blood', 'Oxygen exchange', 'Pressure control', 'Heartbeat regulation']
+          };
+          showPart.__overview = true;
+          const panel = document.getElementById('infoPanel');
+          panel.style.setProperty('--pc', p.color);
+          document.getElementById('infoDot').style.cssText = `background:${p.color}`;
+          document.getElementById('infoName').textContent = p.name;
+          document.getElementById('infoDesc').textContent = p.desc;
+          document.getElementById('infoFacts').innerHTML = p.facts.map(f => `<div class="fact-card"><span class="fact-val">${f.val}</span><span class="fact-lbl">${f.lbl}</span></div>`).join('');
+          document.getElementById('infoFuncs').innerHTML = p.funcs.map(f => `<li>${f}</li>`).join('');
+          panel.classList.add('visible');
+        }
+
+        document.getElementById('heartMesh').addEventListener('click', handleHeartClick);
+        document.getElementById('exteriorMesh').addEventListener('click', handleHeartClick);
+
+        document.getElementById('btnBeat').classList.add('active');
+        document.querySelector('canvas').style.cursor = 'grab';
+
+        // Grab the mixer after component settles and apply initial speed
+        setTimeout(() => {
+          const comp = document.getElementById('heartMesh').components['animation-mixer'];
+          if (comp && comp.mixer) {
+            window._heartMixer = comp.mixer;
+            window._heartMixer.timeScale = currentSpeedModifier;
+          }
+        }, 800);
+        applyBPM();
+      });
+    });
+
+    // ── VR GUIDE ──────────────────────────────────────────────────────────────
+    function showVRGuide() {
+      const g = document.getElementById('vrGuide');
+      g.style.display = g.style.display === 'block' ? 'none' : 'block';
+    }
+  </script>
+</body>
+
+</html>
